@@ -1,0 +1,6 @@
+* text=auto
+*.dll binary
+*.zip binary
+*.json text eol=lf
+*.yml text eol=lf
+*.lua text eol=lf

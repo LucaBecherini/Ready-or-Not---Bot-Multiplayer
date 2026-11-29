@@ -1,0 +1,179 @@
+name: CI
+
+# Minimal checks and release packaging.
+# - push to main: reuse its existing tag or increment the latest patch version.
+# - push of a vX.Y.Z tag: package and publish that exact version.
+# - pull request or manual run: checks only. There is no develop branch.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize branch and tag releases together so version selection cannot overlap.
+concurrency:
+  group: ci-${{ github.event_name == 'push' && 'release' || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PKG_DIR: RoN-Bot-Multiplayer-package
+  # Seed used only when the repository has no stable version tags.
+  INITIAL_VERSION: 1.0.0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+
+      # UE4SS runs Lua 5.4: check syntax with the same dialect.
+      - name: Lua syntax
+        run: luac5.4 -p "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua"
+
+      - name: Package files and version stamp
+        run: |
+          set -euo pipefail
+          for f in \
+            "$PKG_DIR/README.md" \
+            "$PKG_DIR/LICENSE" \
+            "$PKG_DIR/RoN-Bot-Multiplayer/enabled.txt" \
+            "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua" \
+            "$PKG_DIR/ue4ss-runtime/dwmapi.dll" \
+            "$PKG_DIR/ue4ss-runtime/ue4ss/UE4SS.dll"; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          # Replace the 0.0.0-dev placeholder with the version during packaging.
+          grep -q '0\.0\.0-dev' "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua" \
+            || { echo "::error::version placeholder missing in main.lua"; exit 1; }
+          grep -q '0\.0\.0-dev' "$PKG_DIR/README.md" \
+            || { echo "::error::version placeholder missing in README.md"; exit 1; }
+
+  version:
+    needs: check
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # version resolution needs all tags, including annotated tags
+
+      - name: Resolve and publish tag
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            # An explicit tag push always uses that tag, even with other tags on HEAD.
+            tag="$GITHUB_REF_NAME"
+          else
+            [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::releases require main"; exit 1; }
+            # Reuse the commit's tag on retries instead of creating another version.
+            head_tags="$(git tag --points-at "$GITHUB_SHA")"
+            mapfile -t matching < <(printf '%s\n' "$head_tags" | grep -E "$semver" || true)
+            if (( ${#matching[@]} > 1 )); then
+              echo "::error::multiple stable tags on the commit; push the intended tag explicitly"
+              exit 1
+            elif (( ${#matching[@]} == 1 )); then
+              tag="${matching[0]}"
+            else
+              all_tags="$(git tag --list)"
+              latest="$(printf '%s\n' "$all_tags" | grep -E "$semver" | sort -V | tail -n1 || true)"
+              if [[ -z "$latest" ]]; then
+                tag="v$INITIAL_VERSION"
+              else
+                IFS=. read -r major minor patch <<< "${latest#v}"
+                tag="v$major.$minor.$((10#$patch + 1))"
+              fi
+            fi
+          fi
+          # Validate both externally supplied tags and the initial seed before Git writes.
+          [[ "$tag" =~ $semver ]] || { echo "::error::tag '$tag' is not vX.Y.Z"; exit 1; }
+          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "$tag" "$GITHUB_SHA" -m "RoN-Bot-Multiplayer $tag"
+            # GITHUB_TOKEN does not trigger a tag workflow: this run also builds the release.
+            git push origin "refs/tags/$tag"
+          fi
+          # Never package a tag identifying a different commit; tags are never forced.
+          [[ "$(git rev-parse "$tag^{commit}")" == "$GITHUB_SHA" ]] || { echo "::error::tag does not identify this commit"; exit 1; }
+          version="${tag#v}"
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$version tag=$tag"
+
+  package:
+    needs: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stamp version and build ZIP
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="RoN-Bot-Multiplayer-$VERSION"
+          rm -rf build dist
+          mkdir -p "build/$name" dist
+          cp -r "$PKG_DIR"/. "build/$name/"
+          sed -i "s/0\.0\.0-dev/$VERSION/g" \
+            "build/$name/RoN-Bot-Multiplayer/Scripts/main.lua" \
+            "build/$name/README.md"
+          grep -q "v$VERSION loaded" "build/$name/RoN-Bot-Multiplayer/Scripts/main.lua"
+          ( cd build && zip -qr "../dist/$name.zip" "$name" )
+          unzip -l "dist/$name.zip" | tail -n 5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoN-Bot-Multiplayer-${{ needs.version.outputs.version }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: RoN-Bot-Multiplayer-${{ needs.package.outputs.version }}
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip --clobber
+          else
+            gh release create "$TAG" dist/*.zip --title "$TAG" --generate-notes --verify-tag
+          fi

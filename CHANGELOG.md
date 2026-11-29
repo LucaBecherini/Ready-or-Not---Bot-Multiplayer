@@ -1,0 +1,26 @@
+# Changelog
+
+Format: [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
+Versioning: [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html).
+Version `1.0.0` is prepared for the first release; publication is pending.
+
+## [Unreleased]
+
+### Changed
+
+- Package sources now use `RoN-Bot-Multiplayer-package/RoN-Bot-Multiplayer`; remove the old `RoNBotMultiplayer` mod folder when upgrading to avoid loading two copies.
+- Pushes to `main` automatically increment the stable tag's patch version and publish `RoN-Bot-Multiplayer-X.Y.Z` packages; existing commit tags and explicit tag pushes keep their version.
+
+## [1.0.0]
+
+### Added
+
+- Four AI SWAT officers in co-op, spawned by the game's code as in single player.
+- Guests can command the bots through the normal command menu.
+- The multiplayer locker's member dropdown also lists Alfa, Bravo, Charlie and Delta for Equipment and Customization.
+- Bot grenade effects and animations are visible to guests.
+- The mission ends correctly when all players are down, and squad leadership transfers automatically.
+
+### Changed
+
+- The mod is active only in multiplayer; single-player behavior remains unchanged.

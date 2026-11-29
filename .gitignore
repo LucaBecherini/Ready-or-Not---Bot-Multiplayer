@@ -1,0 +1,19 @@
+# Third-party sources for reference only (SwatAICoop redistribution is restricted)
+_reference/
+
+# Release artifacts
+/build/
+dist/
+*.zip
+
+# UE4SS output and local debugging files
+UE4SS.log
+UE4SS_ObjectDump.txt
+CXXHeaderDump/
+*.dmp
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
