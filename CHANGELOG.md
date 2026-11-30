@@ -6,6 +6,14 @@ Version `1.0.0` is prepared for the first release; publication is pending.
 
 ## [Unreleased]
 
+### Added
+
+- At mission start the host gives the squad the "deploy shield" order when any bot carries a shield (option `AUTO_DEPLOY_SHIELD` in `main.lua`).
+
+### Fixed
+
+- Door orders from guests (breach, stack) sent right after another command no longer carry a stale impact point, which left the squad standing at the door without executing.
+
 ### Changed
 
 - Package sources now use `RoN-Bot-Multiplayer-package/RoN-Bot-Multiplayer`; remove the old `RoNBotMultiplayer` mod folder when upgrading to avoid loading two copies.

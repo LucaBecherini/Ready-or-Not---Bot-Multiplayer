@@ -29,6 +29,9 @@ local ALWAYS_FOUR_BOTS = true
 -- true = if the game fails to equip a bot from the locker, apply its
 -- Alpha..Delta loadout manually (see the fallback-loadout section).
 local FALLBACK_LOADOUT = true
+-- true = at mission start, if any bot carries a ballistic shield, give the
+-- native "deploy shield" order so the shield bearer equips it immediately.
+local AUTO_DEPLOY_SHIELD = true
 local SQUAD_SIZE   = 5   -- used only when ALWAYS_FOUR_BOTS = false
 local MAX_BOTS     = 4   -- SpawnPolice always creates four officers, never more
 -- Native "spawn SWAT in multiplayer" switch (not flagged as a cheat).
@@ -156,6 +159,7 @@ end)
 -- =====================================================================
 local CoopGM, PlayerCharacterCls
 local ApplyFallbackLoadouts -- defined in the fallback-loadout section
+local DeploySquadShields -- defined in the command-execution section
 local keep = nil        -- bots to keep in this mission; nil = single player, leave untouched
 local trimPending = false
 local botMission = nil  -- full name of the CoopGM where we spawned bots
@@ -265,7 +269,12 @@ NotifyOnNewObject("/Script/ReadyOrNot.SWATCharacter", function(officer)
             -- fallback loadout is asynchronous: final diagnostics run later
             ExecuteWithDelay(8000, function()
                 ExecuteInGameThread(function()
-                    if gm:IsValid() then LogSquadLoadouts(gm) end
+                    if gm:IsValid() then
+                        LogSquadLoadouts(gm)
+                        -- Run after the fallback loadout finished: the shield may
+                        -- be added by it, so checking earlier could miss it.
+                        DeploySquadShields(gm)
+                    end
                 end)
             end)
         end)
@@ -490,6 +499,40 @@ local function Exec(label, team, fn)
     local ok, err = pcall(fn)
     Log("EXEC " .. label .. " team=" .. tostring(TEAM_NAMES[team] or team)
         .. " ok=" .. tostring(ok) .. (ok and "" or (" " .. tostring(err))))
+end
+
+-- Mission start: if any bot carries a shield, issue the same native order as
+-- menu command 104 (GiveDeployShield) to the whole squad (GOLD). Done once per
+-- mission: botMission-style guard on the GameMode name.
+local shieldDeployedFor = nil
+DeploySquadShields = function(gm)
+    if not AUTO_DEPLOY_SHIELD then return end
+    local name = gm:GetFullName()
+    if shieldDeployedFor == name then return end
+    local mgr = SwatManager()
+    if not mgr then return end
+
+    local bearers = 0
+    pcall(function()
+        local arr = mgr.SwatAI
+        for i = 1, #arr do
+            local items = arr[i].InventoryComp.InventoryItems
+            for j = 1, #items do
+                local it = items[j]
+                if Valid(it) and it:GetClass():GetFullName():lower():find("shield", 1, true) then
+                    bearers = bearers + 1
+                    break
+                end
+            end
+        end
+    end)
+    if bearers == 0 then
+        Log("auto shield: no bot carries a shield")
+        return
+    end
+    shieldDeployedFor = name
+    Log("auto shield: " .. bearers .. " bot(s) with shield, deploying")
+    Exec("auto-shield", 5, function() mgr:GiveDeployShield(5) end)
 end
 
 local function ExecuteDoorCommand(mgr, team, parts)
@@ -777,16 +820,39 @@ LoopAsync(100, function()
                 -- LastExecutedCommandContextualData = trace impact on the door face.
                 local w = GetCommandWidget()
                 local dloc, imp, nx, ny = nil, nil, nil, nil
+                local ctxDoor = nil
                 if w then
                     pcall(function()
                         local ctx = w.LastContextActor
-                        if Valid(ctx) then dloc = ctx:K2_GetActorLocation() end
+                        if Valid(ctx) then dloc = ctx:K2_GetActorLocation() ctxDoor = ctx end
                     end)
                     pcall(function()
                         local h = w.LastExecutedCommandContextualData
                         imp = { X = h.ImpactPoint.X, Y = h.ImpactPoint.Y, Z = h.ImpactPoint.Z }
                         nx, ny = h.ImpactNormal.X, h.ImpactNormal.Y
                     end)
+                end
+                -- The widget's contextual data can lag one command behind: after a
+                -- move order the first door order carried the MOVE's impact point
+                -- (~3400 uu from the door), so the squad was sent to a wrong
+                -- location/side and just stood at the door. An impact point far
+                -- from the door is stale: rebuild point and normal from the door
+                -- itself, on the side the player is standing.
+                if dloc and (not imp or not nx
+                    or (imp.X - dloc.X) ^ 2 + (imp.Y - dloc.Y) ^ 2 > 300 * 300) then
+                    local cam = GetCameraRay()
+                    local fx, fy = 1.0, 0.0
+                    pcall(function()
+                        local f = ctxDoor:GetActorForwardVector()
+                        fx, fy = f.X, f.Y
+                    end)
+                    local fl = math.sqrt(fx * fx + fy * fy)
+                    if fl > 0.01 then fx, fy = fx / fl, fy / fl else fx, fy = 1.0, 0.0 end
+                    -- face the normal towards the camera (the commander's side)
+                    if cam and ((cam.X - dloc.X) * fx + (cam.Y - dloc.Y) * fy) < 0 then fx, fy = -fx, -fy end
+                    Log("door command " .. tostring(ctype) .. ": stale/missing impact, rebuilt from door")
+                    imp = { X = dloc.X + fx * 50, Y = dloc.Y + fy * 50, Z = dloc.Z }
+                    nx, ny = fx, fy
                 end
                 if dloc and imp and nx then
                     SendCommand(string.format("%s doorcmd %d %d %.0f %.0f %.0f %.0f %.0f %.0f %d %d",
