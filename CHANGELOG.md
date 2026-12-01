@@ -11,7 +11,7 @@ Version `1.0.0` is prepared for the first release; publication is pending.
 - At mission start the host gives the squad the "deploy shield" order when any bot carries a shield (option `AUTO_DEPLOY_SHIELD` in `main.lua`).
 
 - Guests can switch the element (all, Red, Blue) with F6 and call the squad back with Z, because the game does not give guests the mouse-wheel selector or the Z key. Not yet confirmed in a real match.
-- A guest's "fall in" order (menu or Z) makes the squad follow that guest instead of the host; the host's own "fall in" takes the lead back.
+- A guest's "fall in" order (menu or Z) makes the squad follow that guest instead of the host; the host's own "fall in" (menu or Z) no longer takes the lead back and keeps the current squad leader.
 - Option `DIAGNOSTICS` writes extra `diag:` lines about the command menu to `UE4SS.log`.
 
 ### Fixed

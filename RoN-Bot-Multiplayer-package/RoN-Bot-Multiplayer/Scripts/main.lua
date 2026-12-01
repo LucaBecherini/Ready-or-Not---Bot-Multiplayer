@@ -920,12 +920,6 @@ end)
 -- the diagnostics loop). bFromDefault = true when issued with the default key (Z).
 local diagCmdQueue = {}
 
--- Set by the hook when the HOST issues "fall in" (menu entry or Z); handled by
--- the loop below. A guest's fall in makes the guest the squad leader, so the
--- host's own fall in must take the leadership back, otherwise the bots would
--- keep following the guest.
-local hostFallInPending = false
-
 RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnCommandIssued", "command-menu",
     function(self, Index, Command, bFromDefault)
         if DIAGNOSTICS and #diagCmdQueue < 100 then
@@ -935,43 +929,12 @@ RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnCommandIssued", "c
             diagCmdQueue[#diagCmdQueue + 1] = ct .. "/" .. fd
         end
         if IsHost() then -- the host uses the native menu directly
-            local hct = nil
-            pcall(function() hct = tonumber(tostring(Command:get().CommandType)) end)
-            if hct == 2 then hostFallInPending = true end
             return
         end
         local ctype = nil
         pcall(function() ctype = tonumber(tostring(Command:get().CommandType)) end)
         if ctype then menuQueue[#menuQueue + 1] = ctype end
     end)
-
--- Host "fall in": take the squad leadership back and repeat the order, so the
--- bots follow the host even if a guest's fall in had made the guest the leader.
--- The repeated order goes to the element the host has selected. Runs on a clean
--- stack, never inside the hook.
-LoopAsync(200, function()
-    if not hostFallInPending then return false end
-    hostFallInPending = false
-    ExecuteInGameThread(function()
-        local ok, err = pcall(function()
-            if not botMission or not IsHost() then return end
-            local gm = UEHelpers.GetGameModeBase()
-            local pc = LocalPC()
-            local mgr = SwatManager()
-            if not (Valid(gm) and pc and mgr) then return end
-            local ps, pawn = nil, nil
-            pcall(function() ps = pc.PlayerState end)
-            pcall(function() pawn = pc.Pawn end)
-            if Valid(ps) and IsAlivePlayer(pawn) then
-                lastLeaderSet = "" -- let WatchMission react normally if this write fails
-                SetSquadLeader(gm, ps, pawn)
-            end
-            Exec("host-fallin", CurrentElement(), function() mgr:GiveFallInCommand(CurrentElement(), 0) end)
-        end)
-        if not ok then Log("host fall in error: " .. tostring(err)) end
-    end)
-    return false
-end)
 
 -- =====================================================================
 -- HOST: FALLBACK LOADOUT (experimental)
