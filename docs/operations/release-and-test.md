@@ -20,7 +20,7 @@ there is no `develop` branch.
 | ----- | ------ |
 | Push to `main` without a stable tag on the commit | Checks, automatic patch tag, package and release; starts at `v1.0.0` if no stable tags exist |
 | Push to `main` with one stable tag on the commit | Checks, reuse that tag, package and release |
-| Push to `main` with multiple stable tags on the commit | Version selection fails; push the intended tag explicitly |
+| Push to `main` with multiple stable tags on the commit | The highest version wins (for example `v1.1.0` over `v0.5.0`) |
 | Pull request or manual run | Checks only; no package or release |
 | Push of a `vX.Y.Z` tag | Checks, `RoN-Bot-Multiplayer-X.Y.Z.zip`, matching workflow artifact and release for that tag |
 | Push of another `v*` tag | Version validation fails; no package or release |
@@ -42,8 +42,9 @@ An explicit tag push supplies the version through `GITHUB_REF_NAME`; CI strips
 the leading `v`, so `v1.0.0` produces `RoN-Bot-Multiplayer-1.0.0.zip`.
 Automatic bumps use the highest stable `vX.Y.Z` tag, ignoring prerelease and
 unrelated tags. A rerun reuses the commit's existing tag without another bump.
-Multiple stable tags on a branch commit are ambiguous and fail; an explicit tag
-push always uses its own tag.
+When a commit carries several stable tags, the highest version (compared as
+versions, so `v1.10.0` beats `v1.9.0`) is the one released, for branch and tag
+pushes alike. Lower tags on the same commit are ignored.
 
 Branch and tag release runs share a concurrency group to prevent overlapping
 version selection. Tags are pushed without force, only after checks pass.

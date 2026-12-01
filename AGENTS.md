@@ -42,10 +42,13 @@ conditions.
 | ---- | ------- |
 | Package a release | CI workflow [ci.yml](.github/workflows/ci.yml) (tag-driven); locally `Compress-Archive -Path RoN-Bot-Multiplayer-package\* -DestinationPath dist\RoN-Bot-Multiplayer-<version>.zip` |
 | Install locally | Copy `RoN-Bot-Multiplayer-package\RoN-Bot-Multiplayer` into `<game>\ReadyOrNot\Binaries\Win64\ue4ss\Mods\` with the game closed |
+| CI gate | `make ci-check` (Lua 5.4 syntax + package files and placeholders; needs `luac5.4`) |
+| Full local gate | `make check` (`ci-check` + whitespace + DIAGNOSTICS reminder); `make help` lists targets; run in Git Bash on Windows |
 | Verify | In-game test and `UE4SS.log` lines listed in [release-and-test](docs/operations/release-and-test.md) |
 
 Sources carry the version placeholder `0.0.0-dev`: never hard-code a release version.
 Development uses only `main`. After checks, main pushes reuse an existing stable
-commit tag or bump the latest patch; explicit tag pushes keep their version.
-CI checks Lua syntax, package files and version placeholders; no documentation lint
-or automated tests exist yet. `PROGRESSION.md` is intentionally empty.
+commit tag or bump the latest patch; with several stable tags on one commit the
+highest wins.
+CI runs `make ci-check` (Lua syntax, package files and version placeholders); no
+documentation lint or automated tests exist yet. `PROGRESSION.md` is intentionally empty.

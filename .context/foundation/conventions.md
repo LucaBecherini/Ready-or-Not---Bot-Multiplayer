@@ -37,8 +37,8 @@ SemVer with `main` as the only development branch; no `develop` branch or dev ta
 After checks pass, a push to `main` reuses the commit's stable `vX.Y.Z` tag or
 increments the patch of the highest stable version (for example, `v1.2.3` becomes
 `v1.2.4`). With no stable tags, the initial version is `v1.0.0`.
-A tag push uses that exact tag. Multiple stable tags on a branch commit require
-an explicit tag push. CI never overwrites tags; retries reuse the existing tag.
+A tag push uses its tag. When a commit carries several stable tags (branch or tag
+push), the highest version wins. CI never overwrites tags; retries reuse the existing tag.
 Pull requests and manual runs perform checks only. Every release creates
 `RoN-Bot-Multiplayer-X.Y.Z.zip` and a matching workflow artifact from the resolved
 tag. Branch and tag release runs share a concurrency group.
@@ -55,7 +55,11 @@ and the user guide's verification step): CI replaces it in the ZIP.
 
 ## Automated checks
 
-CI checks Lua syntax (`luac5.4 -p`) and required package files.
+The [Makefile](../../Makefile) is the single entry point, shared by CI and local runs:
+`make ci-check` (Lua syntax with `luac5.4 -p`, required package files and version
+placeholders via [check-package.sh](../../scripts/check-package.sh)) is what
+[ci.yml](../../.github/workflows/ci.yml) runs; `make check` adds a whitespace check
+and a reminder when `DIAGNOSTICS = true`. Recipes are POSIX sh: on Windows use Git Bash.
 No documentation lint scripts or tests exist: the repository has no established
 runtime for them (Lua runs in UE4SS; no installed Lua interpreter or
 `package.json`). The `staleness`, `links`, `headers`, `adr-fields`,

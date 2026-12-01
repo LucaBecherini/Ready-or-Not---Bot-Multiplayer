@@ -21,7 +21,7 @@ Version `1.0.0` is prepared for the first release; publication is pending.
 ### Changed
 
 - Package sources now use `RoN-Bot-Multiplayer-package/RoN-Bot-Multiplayer`; remove the old `RoNBotMultiplayer` mod folder when upgrading to avoid loading two copies.
-- Pushes to `main` automatically increment the stable tag's patch version and publish `RoN-Bot-Multiplayer-X.Y.Z` packages; existing commit tags and explicit tag pushes keep their version.
+- Pushes to `main` automatically increment the stable tag's patch version and publish `RoN-Bot-Multiplayer-X.Y.Z` packages; existing commit tags are reused, and when a commit has several stable tags the highest version is released.
 
 ## [1.0.0]
 

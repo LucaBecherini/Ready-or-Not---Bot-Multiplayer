@@ -1,8 +1,9 @@
 name: CI
 
 # Minimal checks and release packaging.
-# - push to main: reuse its existing tag or increment the latest patch version.
-# - push of a vX.Y.Z tag: package and publish that exact version.
+# - push to main: reuse the commit's tag or increment the latest patch version.
+# - push of a vX.Y.Z tag: package and publish that version.
+# - several stable tags on one commit: the highest version wins.
 # - pull request or manual run: checks only. There is no develop branch.
 on:
   push:
@@ -34,27 +35,10 @@ jobs:
       - name: Install Lua 5.4
         run: sudo apt-get update && sudo apt-get install -y lua5.4
 
-      # UE4SS runs Lua 5.4: check syntax with the same dialect.
-      - name: Lua syntax
-        run: luac5.4 -p "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua"
-
-      - name: Package files and version stamp
-        run: |
-          set -euo pipefail
-          for f in \
-            "$PKG_DIR/README.md" \
-            "$PKG_DIR/LICENSE" \
-            "$PKG_DIR/RoN-Bot-Multiplayer/enabled.txt" \
-            "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua" \
-            "$PKG_DIR/ue4ss-runtime/dwmapi.dll" \
-            "$PKG_DIR/ue4ss-runtime/ue4ss/UE4SS.dll"; do
-            test -f "$f" || { echo "::error::missing $f"; exit 1; }
-          done
-          # Replace the 0.0.0-dev placeholder with the version during packaging.
-          grep -q '0\.0\.0-dev' "$PKG_DIR/RoN-Bot-Multiplayer/Scripts/main.lua" \
-            || { echo "::error::version placeholder missing in main.lua"; exit 1; }
-          grep -q '0\.0\.0-dev' "$PKG_DIR/README.md" \
-            || { echo "::error::version placeholder missing in README.md"; exit 1; }
+      # Single definition of the gate, shared with local runs: Lua 5.4 syntax (the
+      # dialect UE4SS embeds) plus package files and version placeholders.
+      - name: make ci-check
+        run: make ci-check
 
   version:
     needs: check
@@ -76,28 +60,24 @@ jobs:
         run: |
           set -euo pipefail
           semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            # An explicit tag push always uses that tag, even with other tags on HEAD.
+          # Several stable tags can sit on one commit (for example a manual tag plus an
+          # automatic one): the HIGHEST version wins, for branch and tag pushes alike.
+          head_tags="$(git tag --points-at "$GITHUB_SHA")"
+          highest="$(printf '%s\n' "$head_tags" | grep -E "$semver" | sort -V | tail -n1 || true)"
+          if [[ -n "$highest" ]]; then
+            tag="$highest"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            # Not a stable vX.Y.Z tag: the validation below rejects it.
             tag="$GITHUB_REF_NAME"
           else
             [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::releases require main"; exit 1; }
-            # Reuse the commit's tag on retries instead of creating another version.
-            head_tags="$(git tag --points-at "$GITHUB_SHA")"
-            mapfile -t matching < <(printf '%s\n' "$head_tags" | grep -E "$semver" || true)
-            if (( ${#matching[@]} > 1 )); then
-              echo "::error::multiple stable tags on the commit; push the intended tag explicitly"
-              exit 1
-            elif (( ${#matching[@]} == 1 )); then
-              tag="${matching[0]}"
+            all_tags="$(git tag --list)"
+            latest="$(printf '%s\n' "$all_tags" | grep -E "$semver" | sort -V | tail -n1 || true)"
+            if [[ -z "$latest" ]]; then
+              tag="v$INITIAL_VERSION"
             else
-              all_tags="$(git tag --list)"
-              latest="$(printf '%s\n' "$all_tags" | grep -E "$semver" | sort -V | tail -n1 || true)"
-              if [[ -z "$latest" ]]; then
-                tag="v$INITIAL_VERSION"
-              else
-                IFS=. read -r major minor patch <<< "${latest#v}"
-                tag="v$major.$minor.$((10#$patch + 1))"
-              fi
+              IFS=. read -r major minor patch <<< "${latest#v}"
+              tag="v$major.$minor.$((10#$patch + 1))"
             fi
           fi
           # Validate both externally supplied tags and the initial seed before Git writes.
