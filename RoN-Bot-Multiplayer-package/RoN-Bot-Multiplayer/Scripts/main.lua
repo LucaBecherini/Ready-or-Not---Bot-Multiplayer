@@ -15,9 +15,10 @@
 -- (without it, they can still play normally and see the bots).
 -- Roles are detected automatically: the host has the GameMode; clients do not.
 --
--- No added keys. The multiplayer locker's native member dropdown also lists
--- the bots (as in single player); select the element (all/Red/Blue) with
--- the native command menu's mouse wheel.
+-- The host has no added keys (native wheel and Z). Guests get F6 (cycle
+-- element all/Red/Blue) and Z (fall in), because the game never delivers the
+-- wheel or Z to a guest. The multiplayer locker's native member dropdown also
+-- lists the bots (as in single player).
 -- =====================================================================
 
 local UEHelpers = require("UEHelpers")
@@ -32,6 +33,10 @@ local FALLBACK_LOADOUT = true
 -- true = at mission start, if any bot carries a ballistic shield, give the
 -- native "deploy shield" order so the shield bearer equips it immediately.
 local AUTO_DEPLOY_SHIELD = true
+-- true = log the command menu's internals (class members, widget tree, element
+-- and command-page changes) in multiplayer, to investigate why guests cannot
+-- switch element and see different commands. Read-only; lines start with "diag:".
+local DIAGNOSTICS = true
 local SQUAD_SIZE   = 5   -- used only when ALWAYS_FOUR_BOTS = false
 local MAX_BOTS     = 4   -- SpawnPolice always creates four officers, never more
 -- Native "spawn SWAT in multiplayer" switch (not flagged as a cheat).
@@ -591,13 +596,41 @@ local function ExecuteDoorCommand(mgr, team, parts)
     end
 end
 
-local function ExecuteMenuCommand(mgr, team, parts)
+-- PlayerState and pawn of the guest that sent a command. The sender is the
+-- full name of that guest's PlayerController as seen by the host.
+local function SenderPlayer(sender)
+    if not sender or sender == "" then return nil, nil end
+    local all = FindAllOf("PlayerController")
+    for i = 1, (all and #all or 0) do
+        local pc = all[i]
+        if Valid(pc) and FullNameOf(pc) == sender then
+            local ps, pawn = nil, nil
+            pcall(function() ps = pc.PlayerState end)
+            pcall(function() pawn = pc.Pawn end)
+            return ps, pawn
+        end
+    end
+    return nil, nil
+end
+
+local function ExecuteMenuCommand(mgr, team, parts, sender)
     local ctype = tonumber(parts[3])
     local x, y, z = tonumber(parts[4]), tonumber(parts[5]), tonumber(parts[6])
     local loc = (x and y and z) and { X = x, Y = y, Z = z } or nil
     local GRENADE_KW = { [10] = "Flashbang", [11] = "Stinger", [12] = "CSGas", [136] = "9Banger" }
 
     if ctype == 2 then
+        -- "Fall in" makes the squad follow the SQUAD LEADER (the host's pawn by
+        -- default), so a guest's order would send the bots to the host. Make the
+        -- sending guest the leader first. Tested in game: without this the bots
+        -- follow the host.
+        local ps, pawn = SenderPlayer(sender)
+        if Valid(ps) and IsAlivePlayer(pawn) then
+            local gm = UEHelpers.GetGameModeBase()
+            if Valid(gm) then SetSquadLeader(gm, ps, pawn) end
+        else
+            Log("fallin: sender not found, squad will follow the current leader")
+        end
         Exec("fallin", team, function() mgr:GiveFallInCommand(team, 0) end)
     elseif ctype == 8 then
         Exec("hold", team, function() mgr:GiveHoldCommand(team) end)
@@ -641,7 +674,7 @@ local function ExecuteClientCommand(entry)
     if not mgr then Log("cmd ignored: no SWATManager") return end
 
     if cmd == "menucmd" and #parts >= 3 then
-        ExecuteMenuCommand(mgr, team, parts)
+        ExecuteMenuCommand(mgr, team, parts, entry.sender)
     elseif cmd == "doorcmd" and #parts >= 11 then
         ExecuteDoorCommand(mgr, team, parts)
     else
@@ -755,7 +788,11 @@ end
 -- Element selected with the native menu's mouse wheel (1=RED, 2=BLUE,
 -- 5=GOLD). Read it when issuing the order. If the game keeps resetting
 -- it to GOLD on clients (as observed in SwatAICoop), the log will show it.
+-- Guest-only element chosen with F6 (guest-input section): the guest's native
+-- selector never changes.
+local guestElement = nil
 local function CurrentElement()
+    if guestElement and not IsHost() then return guestElement end
     local v = 5
     local w = GetCommandWidget()
     if w then pcall(function() v = tonumber(tostring(w.ActiveTeamType)) end) end
@@ -815,6 +852,9 @@ LoopAsync(100, function()
         menuQueue = {}
         for i = 1, #batch do
             local ctype = batch[i]
+            if DIAGNOSTICS then
+                Log("diag: command issued ctype=" .. tostring(ctype) .. " element=" .. tostring(CurrentElement()))
+            end
             if DOOR_TYPES[ctype] then
                 -- LastContextActor = door selected by the game (resolves double doors);
                 -- LastExecutedCommandContextualData = trace impact on the door face.
@@ -876,13 +916,62 @@ end)
 
 -- Only enqueue: FindAllOf finds nothing inside native hooks, and touching
 -- objects is risky. The loop above performs the actual work.
+-- Diagnostics: "ctype/fromDefault" of every command, host included (read by
+-- the diagnostics loop). bFromDefault = true when issued with the default key (Z).
+local diagCmdQueue = {}
+
+-- Set by the hook when the HOST issues "fall in" (menu entry or Z); handled by
+-- the loop below. A guest's fall in makes the guest the squad leader, so the
+-- host's own fall in must take the leadership back, otherwise the bots would
+-- keep following the guest.
+local hostFallInPending = false
+
 RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnCommandIssued", "command-menu",
     function(self, Index, Command, bFromDefault)
-        if IsHost() then return end -- the host uses the native menu directly
+        if DIAGNOSTICS and #diagCmdQueue < 100 then
+            local ct, fd = "?", "?"
+            pcall(function() ct = tostring(Command:get().CommandType) end)
+            pcall(function() fd = tostring(Unwrap(bFromDefault)) end)
+            diagCmdQueue[#diagCmdQueue + 1] = ct .. "/" .. fd
+        end
+        if IsHost() then -- the host uses the native menu directly
+            local hct = nil
+            pcall(function() hct = tonumber(tostring(Command:get().CommandType)) end)
+            if hct == 2 then hostFallInPending = true end
+            return
+        end
         local ctype = nil
         pcall(function() ctype = tonumber(tostring(Command:get().CommandType)) end)
         if ctype then menuQueue[#menuQueue + 1] = ctype end
     end)
+
+-- Host "fall in": take the squad leadership back and repeat the order, so the
+-- bots follow the host even if a guest's fall in had made the guest the leader.
+-- The repeated order goes to the element the host has selected. Runs on a clean
+-- stack, never inside the hook.
+LoopAsync(200, function()
+    if not hostFallInPending then return false end
+    hostFallInPending = false
+    ExecuteInGameThread(function()
+        local ok, err = pcall(function()
+            if not botMission or not IsHost() then return end
+            local gm = UEHelpers.GetGameModeBase()
+            local pc = LocalPC()
+            local mgr = SwatManager()
+            if not (Valid(gm) and pc and mgr) then return end
+            local ps, pawn = nil, nil
+            pcall(function() ps = pc.PlayerState end)
+            pcall(function() pawn = pc.Pawn end)
+            if Valid(ps) and IsAlivePlayer(pawn) then
+                lastLeaderSet = "" -- let WatchMission react normally if this write fails
+                SetSquadLeader(gm, ps, pawn)
+            end
+            Exec("host-fallin", CurrentElement(), function() mgr:GiveFallInCommand(CurrentElement(), 0) end)
+        end)
+        if not ok then Log("host fall in error: " .. tostring(err)) end
+    end)
+    return false
+end)
 
 -- =====================================================================
 -- HOST: FALLBACK LOADOUT (experimental)
@@ -1355,6 +1444,381 @@ do
                     end
                 end
             end
+        end)
+        return false
+    end)
+end
+
+-- =====================================================================
+-- GUEST INPUT (multiplayer): the game never delivers the mouse wheel or Z to a
+-- guest's command widget (diag log: no key ever reaches OnInputKey, and the
+-- widget keeps bOverrideActiveTeamType = true with element 5). Emulate:
+--   F6 = cycle element (all -> Red -> Blue); the wheel cannot be emulated safely
+--   Z  = default command (disabled, see below)
+-- =====================================================================
+do
+    local GUEST_ELEMENT_KEY = Key.F6 -- cycles all -> Red -> Blue on a guest
+    local GUEST_Z_DEFAULT = true     -- see the Z note below
+    local ELEM_CYCLE, elemIdx = { 5, 1, 2 }, 1
+    local ELEM_NAMES = { [5] = "ALL", [1] = "RED", [2] = "BLUE" }
+    -- Saturated colors: the tint multiplies the menu's own (white) elements, so
+    -- pale values look washed out. "All" is gold, as the game's Gold element.
+    local ELEM_TINT = {
+        [5] = { R = 1.0, G = 0.78, B = 0.2, A = 1.0 },
+        [1] = { R = 1.0, G = 0.12, B = 0.08, A = 1.0 },
+        [2] = { R = 0.15, G = 0.4, B = 1.0, A = 1.0 },
+    }
+    -- A guest starts on "all" (gold): tint the menu from the start, not only after F6.
+    guestElement = 5
+
+    local function GuestActive()
+        return IsMultiplayerSession() and not IsHost()
+    end
+
+    -- The squad panel's "[Z] ..." line (SWAT_Lead_Status) gets the same tint, so
+    -- the selected element is visible next to the Z hint. Color only, no text
+    -- writes (UMG text writes have crashed SwatAICoop).
+    local hudTintCache = nil
+    local function ApplyElementTint(w)
+        local v = guestElement or 5
+        pcall(function() w.bOverrideActiveTeamType = true end)
+        pcall(function() w.OverrideActiveTeamType = v end)
+        pcall(function() w.Border_0:SetContentColorAndOpacity(ELEM_TINT[v]) end)
+        if not Valid(hudTintCache) then hudTintCache = FindFirstOf("SwatTeamStatusWidget") end
+        if Valid(hudTintCache) then
+            pcall(function() hudTintCache.SWAT_Lead_Status:SetColorAndOpacity(ELEM_TINT[v]) end)
+        else
+            hudTintCache = nil
+        end
+    end
+
+    -- Middle mouse is the game's own "open command menu" key, so the element
+    -- cycles on a key the stock game leaves unused.
+    pcall(function()
+        RegisterKeyBind(GUEST_ELEMENT_KEY, function()
+            ExecuteInGameThread(function()
+                local ok, err = pcall(function()
+                    if not GuestActive() then return end
+                    elemIdx = (elemIdx % #ELEM_CYCLE) + 1
+                    guestElement = ELEM_CYCLE[elemIdx]
+                    local w = GetCommandWidget()
+                    if w then ApplyElementTint(w) end
+                    Log("guest element -> " .. ELEM_NAMES[guestElement] .. " widget=" .. tostring(w ~= nil))
+                end)
+                if not ok then Log("guest element error: " .. tostring(err)) end
+            end)
+        end)
+    end)
+
+    -- Z on the host is the context-sensitive "Issue Default Command" (depends on
+    -- the aimed target). The guest version is deliberately simpler (user decision):
+    -- Z always sends "fall in" to the current element, an easy way to call the
+    -- bots back. Caveat: it also fires while typing "z" in chat.
+    if GUEST_Z_DEFAULT then
+        pcall(function()
+            RegisterKeyBind(Key.Z, function()
+                ExecuteInGameThread(function()
+                    local ok, err = pcall(function()
+                        if not GuestActive() then return end
+                        SendCommand(string.format("%s menucmd 2 %d", CHAT_PREFIX, CurrentElement()))
+                    end)
+                    if not ok then Log("guest Z error: " .. tostring(err)) end
+                end)
+            end)
+        end)
+    end
+
+    -- The mouse wheel is NOT emulated: polling the controller's wheel axis at 25 Hz
+    -- crashed the game on a map change (EXCEPTION_ACCESS_VIOLATION one second after
+    -- the transition) and, being a per-frame delta, would miss most scroll events.
+
+    -- Keep the tint after the menu widget repaints or is recreated on a new map.
+    LoopAsync(1000, function()
+        if not guestElement then return false end
+        ExecuteInGameThread(function()
+            pcall(function()
+                if not GuestActive() then return end
+                local w = GetCommandWidget()
+                if w then ApplyElementTint(w) end
+            end)
+        end)
+        return false
+    end)
+end
+
+-- =====================================================================
+-- DIAGNOSTICS: command menu internals (host AND guest, multiplayer only)
+-- =====================================================================
+-- Goal: understand why a guest cannot switch element and sees different
+-- commands. Everything here only READS game state; the work runs on a clean
+-- stack (loop + ExecuteInGameThread), never inside a native hook. Compare
+-- the "diag:" lines of a host log with those of a guest log.
+do
+    local diagIsHost = false -- refreshed by the loop below; read by hook callbacks
+
+    local function ClassNameOf(o)
+        local n = "?"
+        pcall(function() n = o:GetClass():GetFName():ToString() end)
+        return n
+    end
+
+    -- Log a list in chunks so no single line gets huge.
+    local function LogList(label, items, perLine)
+        for i = 1, #items, perLine do
+            Log("diag: " .. label .. " " .. table.concat(items, ", ", i, math.min(i + perLine - 1, #items)))
+        end
+    end
+
+    -- Hook only functions whose name suggests element/page/input handling:
+    -- ticking functions are excluded to avoid log floods. Each name logs
+    -- at most 50 calls.
+    local HOOK_PATTERN = { "team", "element", "wheel", "scroll", "page", "switch", "cycle", "select", "mouse" }
+    local HOOK_SKIP    = { "tick", "paint", "construct", "geometry" }
+    local hookedFns, hookCount = {}, 0
+
+    local function MaybeHookFunction(fname)
+        local lower = fname:lower()
+        if hookedFns[fname] or hookCount >= 25 then return end
+        local match = false
+        for _, p in ipairs(HOOK_PATTERN) do if lower:find(p, 1, true) then match = true end end
+        for _, p in ipairs(HOOK_SKIP) do if lower:find(p, 1, true) then match = false end end
+        if not match then return end
+        hookedFns[fname] = 0
+        hookCount = hookCount + 1
+        local ok = pcall(function()
+            RegisterHook("/Script/ReadyOrNot.SwatCommandWidget:" .. fname, function()
+                -- print only: no object access inside a native hook
+                local n = hookedFns[fname] or 0
+                if n < 50 then
+                    hookedFns[fname] = n + 1
+                    Log("diag: CALL SwatCommandWidget:" .. fname .. " host=" .. tostring(diagIsHost))
+                end
+            end)
+        end)
+        Log("diag: hook " .. fname .. " ok=" .. tostring(ok))
+    end
+
+    local function DumpClassMembers(w)
+        local cls = nil
+        pcall(function() cls = w:GetClass() end)
+        if not cls then return end
+        local props, fns = {}, {}
+        -- Walk the class and its parents up to (not including) UserWidget:
+        -- the interesting members live in the game's own classes.
+        local cur, guard = cls, 0
+        while cur and guard < 6 do
+            guard = guard + 1
+            local cname = "?"
+            pcall(function() cname = cur:GetFName():ToString() end)
+            if cname == "UserWidget" or cname == "Widget" then break end
+            pcall(function()
+                cur:ForEachProperty(function(p)
+                    local n, t = "?", "?"
+                    pcall(function() n = p:GetFName():ToString() end)
+                    pcall(function() t = p:GetClass():GetFName():ToString() end)
+                    props[#props + 1] = cname .. "." .. n .. ":" .. t
+                end)
+            end)
+            pcall(function()
+                cur:ForEachFunction(function(f)
+                    local n = "?"
+                    pcall(function() n = f:GetFName():ToString() end)
+                    fns[#fns + 1] = cname .. "." .. n
+                    MaybeHookFunction(n)
+                end)
+            end)
+            local nxt = nil
+            pcall(function() nxt = cur:GetSuperStruct() end)
+            cur = nxt
+        end
+        Log("diag: class " .. FullNameOf(cls) .. " properties=" .. #props .. " functions=" .. #fns)
+        LogList("props", props, 6)
+        LogList("funcs", fns, 6)
+    end
+
+    -- Breadth-limited widget tree dump: name (class), indented by depth.
+    local function DumpWidgetTree(w)
+        local lines, count = {}, 0
+        local function visit(wd, depth)
+            if count >= 250 or depth > 12 or not Valid(wd) then return end
+            count = count + 1
+            local vis = "?"
+            pcall(function() vis = tostring(wd:GetVisibility()) end)
+            lines[#lines + 1] = string.rep(".", depth) .. NameOf(wd) .. " (" .. ClassNameOf(wd) .. ") vis=" .. vis
+            local n = 0
+            pcall(function() n = wd:GetChildrenCount() end)
+            for i = 0, (tonumber(n) or 0) - 1 do
+                local ch = nil
+                pcall(function() ch = wd:GetChildAt(i) end)
+                visit(ch, depth + 1)
+            end
+            -- nested UserWidgets keep their own tree
+            local sub = nil
+            pcall(function() sub = wd.WidgetTree.RootWidget end)
+            if Valid(sub) then visit(sub, depth + 1) end
+        end
+        local root = nil
+        pcall(function() root = w.WidgetTree.RootWidget end)
+        visit(root, 0)
+        Log("diag: widget tree nodes=" .. count)
+        LogList("tree", lines, 4)
+    end
+
+    -- One-line description of every entry of the active command page.
+    local function PageEntries(w)
+        local out = {}
+        local arr = nil
+        pcall(function() arr = w.ActiveCommandPage end)
+        local n = 0
+        pcall(function() n = #arr end)
+        for i = 1, math.min(tonumber(n) or 0, 40) do
+            local e = arr[i]
+            local ct, en = "?", "?"
+            pcall(function() ct = tostring(e.CommandType) end)
+            pcall(function() en = tostring(e.bEnabled) end)
+            -- the name field is unknown: probe likely candidates
+            local label = ""
+            for _, f in ipairs({ "CommandName", "DisplayName", "Name", "Text", "Title" }) do
+                if label == "" then
+                    pcall(function()
+                        local v = e[f]
+                        if v ~= nil then
+                            local s = nil
+                            pcall(function() s = v:ToString() end)
+                            label = f .. "=" .. tostring(s or v)
+                        end
+                    end)
+                end
+            end
+            out[#out + 1] = ct .. "/" .. en .. (label ~= "" and ("/" .. label) or "")
+        end
+        return out
+    end
+
+    local lastKey, dumpedWidget, lastTeam, lastPage = "", "", nil, ""
+
+    -- Key names seen by the widget's OnInputKey: shows whether the mouse wheel
+    -- reaches the widget on a guest. The hook only reads the key and enqueues.
+    local hudCache, hudDumped, lastHudMap = nil, "", nil
+    local keyQueue = {}
+    RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnInputKey", "diag-inputkey",
+        function(self, MyGeometry, InKeyEvent)
+            if not DIAGNOSTICS then return end
+            local name = nil
+            pcall(function() name = InKeyEvent:get().Key.KeyName:ToString() end)
+            if name and #keyQueue < 100 then keyQueue[#keyQueue + 1] = name end
+        end)
+
+    LoopAsync(1000, function()
+        if not DIAGNOSTICS then return true end
+        ExecuteInGameThread(function()
+            local ok, err = pcall(function()
+                if not IsMultiplayerSession() then return end
+                diagIsHost = IsHost()
+                local pc = LocalPC()
+                local world = pc and FullNameOf(pc:GetWorld()) or ""
+                local key = world .. "|" .. tostring(diagIsHost)
+                if key ~= lastKey then
+                    lastKey = key
+                    Log("diag: role=" .. (diagIsHost and "HOST" or "GUEST") .. " world=" .. world)
+                end
+                -- Squad status panel (bottom-right: Alpha..Delta names and status).
+                -- Guests do not see it: dump the widget once and track its squad map.
+                if not Valid(hudCache) then hudCache = FindFirstOf("SwatTeamStatusWidget") end
+                if Valid(hudCache) then
+                    local hname = FullNameOf(hudCache)
+                    if hname ~= hudDumped then
+                        hudDumped, lastHudMap = hname, nil
+                        Log("diag: team-status widget " .. hname .. " role=" .. (diagIsHost and "HOST" or "GUEST"))
+                        DumpClassMembers(hudCache)
+                        DumpWidgetTree(hudCache)
+                    end
+                    local n = "?"
+                    pcall(function() n = tostring(#hudCache.InitialSquadMap) end)
+                    -- officers this machine can see (position decides the panel slot)
+                    local offs = {}
+                    local all = FindAllOf("SWATCharacter")
+                    for i = 1, (all and #all or 0) do
+                        local o = all[i]
+                        if Valid(o) then
+                            local pos, team = "?", "?"
+                            pcall(function() pos = tostring(o.SquadPosition) end)
+                            pcall(function() team = tostring(o.DefaultTeam) end)
+                            offs[#offs + 1] = NameOf(o) .. " pos=" .. pos .. " team=" .. team
+                        end
+                    end
+                    -- Read-only look at each panel slot: visibility and the text the
+                    -- slot currently shows (name field), to see what a guest gets.
+                    local slotInfo = {}
+                    for _, sn in ipairs({ "SWAT_Lead_Status", "SWAT_Alpha_Status", "SWAT_Beta_Status",
+                                          "SWAT_Charlie_Status", "SWAT_Delta_Status" }) do
+                        local vis, txt = "?", "?"
+                        pcall(function() vis = tostring(hudCache[sn]:GetVisibility()) end)
+                        pcall(function() txt = hudCache[sn].SwatName_Text:GetText():ToString() end)
+                        slotInfo[#slotInfo + 1] = sn .. " vis=" .. vis .. " name=" .. tostring(txt)
+                    end
+                    local sig = n .. "|" .. table.concat(offs, ";") .. "|" .. table.concat(slotInfo, ";")
+                    if sig ~= lastHudMap then
+                        lastHudMap = sig
+                        Log("diag: team-status InitialSquadMap entries=" .. n .. " visible officers=" .. #offs)
+                        LogList("officers", offs, 4)
+                        LogList("hud-slots", slotInfo, 2)
+                    end
+                else
+                    hudCache = nil
+                end
+
+                local w = GetCommandWidget()
+                if not w then return end
+                local wname = FullNameOf(w)
+                if wname ~= dumpedWidget then
+                    dumpedWidget = wname
+                    lastTeam, lastPage = nil, ""
+                    Log("diag: command widget " .. wname .. " role=" .. (diagIsHost and "HOST" or "GUEST"))
+                    DumpClassMembers(w)
+                    DumpWidgetTree(w)
+                end
+                -- keys that reached the widget (wheel included), queued by the hook
+                if #keyQueue > 0 then
+                    local keys = keyQueue
+                    keyQueue = {}
+                    Log("diag: keys seen by widget (" .. (diagIsHost and "HOST" or "GUEST") .. "): "
+                        .. table.concat(keys, ", "))
+                end
+                -- commands issued through the native menu or the default key (Z),
+                -- queued by the OnCommandIssued hook (runs on host too, for comparison)
+                if #diagCmdQueue > 0 then
+                    local cmds = diagCmdQueue
+                    diagCmdQueue = {}
+                    Log("diag: OnCommandIssued (" .. (diagIsHost and "HOST" or "GUEST") .. ") ctype/fromDefault: "
+                        .. table.concat(cmds, ", "))
+                end
+                -- element state: the "Override" pair is a candidate way to force the element
+                local team = {}
+                for _, f in ipairs({ "ActiveTeamType", "PreviousActiveTeamType", "OverrideActiveTeamType",
+                                     "bOverrideActiveTeamType", "ExecutionTeamType",
+                                     -- Z (default command) settings per door state
+                                     "DefaultDoorOpenCommand", "DefaultDoorUnknownCommand",
+                                     "DefaultCheckDoorCommand", "DefaultDoorLockedCommand",
+                                     "DefaultDoorUnlockedCommand" }) do
+                    local v = "?"
+                    pcall(function() v = tostring(w[f]) end)
+                    team[#team + 1] = f .. "=" .. v
+                end
+                team = table.concat(team, " ")
+                if team ~= lastTeam then
+                    Log("diag: element state " .. team)
+                    lastTeam = team
+                end
+                local page = PageEntries(w)
+                local sig = table.concat(page, " ")
+                if sig ~= lastPage then
+                    lastPage = sig
+                    Log("diag: ActiveCommandPage (" .. #page .. " entries, type/enabled/name)")
+                    LogList("page", page, 6)
+                end
+            end)
+            if not ok then Log("diag: error " .. tostring(err)) end
         end)
         return false
     end)

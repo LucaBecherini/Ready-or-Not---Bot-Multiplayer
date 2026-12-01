@@ -25,3 +25,4 @@ None is covered by automated tests: all are **unenforced by tests**
 | 6 | The mod does not modify game files | No disk writes in the code |
 | 7 | World-object caches are cleared on map changes | `ResetWorldCaches` on a new `ReadyOrNotPlayerController` |
 | 8 | The dropdown list is replaced only in multiplayer | `SwapToSquadList`, `IsMultiplayerSession` check |
+| 9 | Guest keys (F6, Z) act only for a guest in multiplayer; no polling of input state from timers (wheel polling crashed a map change) | `GuestActive()` in the "GUEST INPUT" section |

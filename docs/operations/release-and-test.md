@@ -81,7 +81,21 @@ Look for these lines in `UE4SS.log` (prefix `[RoNBotMultiplayer]`):
 | After about 6 seconds (host) | Bot weapons | `officer 1 ...: primary=...` or `fallback loadout ... applied` |
 | Guest issues an order | Sent | `sent: !rbm menucmd ...` (guest log) |
 | Host receives the order | Executed | `EXEC ... ok=true` |
+| Guest presses F6 | Element cycles, menu frame tinted | `guest element -> RED` (guest log), then `menucmd <n> 1` |
+| Guest presses Z | Squad falls in | `sent: !rbm menucmd 2 <element>` (guest), `EXEC fallin` (host) |
+| Guest changes map with the mod | No crash | No `EXCEPTION_ACCESS_VIOLATION` after the transition |
 | Single player | No mod lines except `loaded` | None |
+
+### Command-menu diagnostics
+
+`DIAGNOSTICS = true` in `main.lua` adds read-only `diag:` lines (multiplayer
+only): role, command-widget class members and widget tree, `ActiveTeamType`
+changes, `ActiveCommandPage` contents, and calls to element/page-related
+widget functions. Findings so far (guest log, 2026-12-01): the guest's command
+widget exists but no key (wheel, Z) ever reaches `OnInputKey`; it keeps
+`bOverrideActiveTeamType = true` with element 5. Polling the wheel axis from
+Lua crashed the game on a map change and is not used. Compare the host log with the guest log. Set it to `false`
+before a public release.
 
 After a game update, repeat the entire table
 ([RISK-002](../governance/RISK-002.md)).

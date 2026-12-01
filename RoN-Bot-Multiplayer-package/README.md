@@ -180,12 +180,36 @@ single player.
 
 ### Controls
 
-**The mod adds no keys.** Everything is the game's own:
+**Host:** no added keys. Everything is the game's own: open the normal
+**command menu**, pick the element (all, Red or Blue) with the **mouse wheel**,
+and use **Z** for the default command, as in single player.
 
-- Command the bots with the normal **command menu**. To pick which element (all,
-  Red or Blue) receives your orders, use the **mouse wheel** in the command menu
-  as usual. The mod reads that choice when you issue an order. (Guests: the stock
-  game may keep resetting the selector to "all"; see *Known limitations*.)
+**Guests:** the stock game does not give guests the element selector or the Z
+key (the squad panel shows `[Z]`, but pressing it does nothing). The mod adds
+two keys, only for guests in multiplayer:
+
+| Key | What it does |
+| --- | --- |
+| **F6** | Cycles the element that receives your orders: all, then Red, then Blue. The command menu is tinted gold (all), red or blue to show it; guests start on gold. |
+| **Z** | Orders the squad to **fall in** ("In riga") for the selected element. It is a simple way to call the bots back. The squad follows **you**: you become the squad leader (the game's "fall in" follows the leader, which is the host by default). Not yet confirmed in a real match. |
+
+- The command menu itself (middle mouse button, number keys) is the game's own.
+  Guests see a shorter menu than the host (Acknowledged, Move to, Fall in, Cover,
+  Hold, Use..., Search and secure).
+- The squad follows **one player at a time**: whoever gave the last "fall in"
+  (guest or host) becomes the squad leader. The squad leader is shared by all
+  elements, so "fall in" cannot make Red follow one player and Blue another.
+  Other orders (move, hold, ...) stay per element: Red and Blue can be given
+  different orders by different players without cancelling each other, but the
+  last order to the same element, or to all, wins.
+- The guest's **Z** always sends "fall in". The host's Z picks an order from what
+  you aim at (door, floor, ...); that behavior is not copied.
+- Pressing Z also fires while you type a "z" in the chat. Avoid chatting while
+  you are commanding.
+- The mouse wheel cannot be used by guests. Trying to read it from the mod
+  crashed the game on a map change, so it is intentionally not supported.
+- These guest keys are new and have not been confirmed in a real match yet.
+  Please report what you see (see *Troubleshooting*).
 - Customize the bots in the **locker** (below).
 
 ### Changing the bots' equipment and looks
@@ -216,6 +240,12 @@ At the top of `ue4ss\Mods\RoN-Bot-Multiplayer\Scripts\main.lua`:
 | `ALWAYS_FOUR_BOTS` | `true` | Always 4 bots. Set to `false` to fill only the empty slots of a 5-person squad. |
 | `SQUAD_SIZE` | `5` | Used only when `ALWAYS_FOUR_BOTS = false`. |
 | `FALLBACK_LOADOUT` | `true` | Apply the locker loadout by hand if the game did not. |
+| `AUTO_DEPLOY_SHIELD` | `true` | At mission start, if a bot carries a ballistic shield, order the squad to deploy it. |
+| `DIAGNOSTICS` | `true` | Writes extra `diag:` lines in the log (command-menu internals) to help fix guest problems. Set it to `false` once everything works; it only reads game state. |
+
+The guest keys are set in the "GUEST INPUT" section of the same file:
+`GUEST_ELEMENT_KEY` (default `Key.F6`) and `GUEST_Z_DEFAULT` (`true`; set it to
+`false` to leave Z unbound).
 
 ## Known limitations
 
@@ -223,10 +253,16 @@ At the top of `ue4ss\Mods\RoN-Bot-Multiplayer\Scripts\main.lua`:
   it from a guest.
 - The host briefly sees the guests' relayed orders in the chat as `!rbm ...`
   lines. This is cosmetic; hiding them from the chat UI crashes the game.
-- **Element selection for guests is untested.** The stock game may reset a
-  guest's element selector to "all". If your orders always go to all bots even
-  after scrolling, check the log: each sent order shows the element it carried
-  (`menucmd <command> <element>`; 5 = all, 1 = Red, 2 = Blue). Please report it.
+- **Guests have no mouse-wheel element selector and no native Z.** The stock game
+  never delivers them to a guest. The mod offers F6 and its own Z instead (see
+  *Controls*); they are not yet confirmed in a real match. Each sent order shows
+  the element it carried in the log (`menucmd <command> <element>`; 5 = all,
+  1 = Red, 2 = Blue).
+- **Guests see a shorter command menu** than the host and the host's
+  context-sensitive Z is not available; the menu's sub-pages (such as "Use...")
+  work.
+- Opening a sub-menu on a guest also sends a harmless unknown order to the host
+  (`unmapped CommandType`).
 - Game updates can break the mod. The mapping between menu entries and
   commands was found by testing; if an entry does the wrong thing after a
   patch, see *Troubleshooting*.
@@ -247,12 +283,16 @@ with `[RoNBotMultiplayer]`.
 | `EXEC ... ok=true` (host) | The native call completed without a Lua error. Check the bot's action in game too. |
 | `unmapped CommandType=N` / `not wired` (host) | A menu entry the mod does not know. Please report it with the number. |
 | `EXEC ... ok=false` (host) | The native call raised a Lua error; check the error text in the log. |
+| `guest element -> RED` (guest) | F6 changed the element; the next orders carry it. |
+| `diag: ...` lines | Extra diagnostics (`DIAGNOSTICS = true`). When reporting a problem, send the whole `UE4SS.log`. |
 
 | Problem | Fix |
 | --- | --- |
 | No `[RoNBotMultiplayer]` lines at all | UE4SS is not loading, or the mod is in the wrong folder (see the layout above). |
 | No bots | The host must have the mod, and the lobby must be a co-op mission. |
 | A guest's orders do nothing | The guest needs the mod, and the host must see `EXEC` lines. Same mod version on both. |
+| Guest's orders always go to every bot | Press F6 until the menu frame turns red or blue, then give the order. |
+| F6 or Z does nothing | The guest log must show `guest element ->` (F6) or `sent: !rbm menucmd 2 ...` (Z). If not, send the log. |
 | Game crashes at start | Make sure there is only one UE4SS (remove any old `UE4SS.dll` placed directly in `Win64`). |
 
 ## Uninstallation (manual)
@@ -282,7 +322,9 @@ to its original state.
 2. Guests cannot send SWAT orders in the stock game. The mod listens to the
    command menu on the guest's PC, packs the chosen command (a number, the
    element and a position) into a hidden chat message, and the host turns it
-   into the matching `SWATManager` call.
+   into the matching `SWATManager` call. The game never routes the mouse wheel
+   or Z to a guest's command menu, so the mod binds F6 and Z itself and keeps
+   the chosen element for the orders it sends.
 3. In the locker, the game builds the squad dropdown from a "solo lobby" list that
    co-op replaces with a players-only list. The mod swaps the co-op list for the
    solo one (only in multiplayer), so you can edit each officer like in single
