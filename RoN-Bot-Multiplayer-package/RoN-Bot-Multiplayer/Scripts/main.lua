@@ -35,8 +35,21 @@ local FALLBACK_LOADOUT = true
 local AUTO_DEPLOY_SHIELD = true
 -- true = log the command menu's internals (class members, widget tree, element
 -- and command-page changes) in multiplayer, to investigate why guests cannot
--- switch element and see different commands. Read-only; lines start with "diag:".
-local DIAGNOSTICS = true
+-- switch element and see different commands. Lines start with "diag:".
+-- MUST stay false for normal play: it polls game objects every second
+-- (struct arrays, FindAllOf, widget tree) and hooks OnInputKey; the two
+-- game crashes of 2026-12-09/10 were access violations inside UE4SS while
+-- this loop was running. Enable only for a short investigation session.
+local DIAGNOSTICS = false
+-- Per-feature kill switches: if the game crashes again, turn features off one
+-- at a time (and read the "crumb:" lines of UE4SS.log) to find the culprit.
+-- true = log the last game-thread task entered ("crumb: <step>"), one line per
+-- change of step, so a crash leaves a trace of what was running.
+local BREADCRUMBS = true
+-- true = bot grenade replication and client-side effects (grenade section).
+local GRENADE_REPLICATION = true
+-- true = guest menu tint (the F6 element keeps working without it).
+local GUEST_ELEMENT_TINT = true
 local SQUAD_SIZE   = 5   -- used only when ALWAYS_FOUR_BOTS = false
 local MAX_BOTS     = 4   -- SpawnPolice always creates four officers, never more
 -- Native "spawn SWAT in multiplayer" switch (not flagged as a cheat).
@@ -53,6 +66,27 @@ local function Log(msg)
     -- Logging must NEVER throw: an error inside ExecuteInGameThread
     -- aborts in native context and can crash the game.
     pcall(print, "[RoNBotMultiplayer] " .. tostring(msg) .. "\n")
+end
+
+-- Breadcrumb: remember (and log) the step about to run. Consecutive repeats of
+-- the same step are not logged again, so periodic work does not flood the log.
+local lastCrumb = ""
+local function Crumb(step)
+    if not BREADCRUMBS or step == lastCrumb then return end
+    lastCrumb = step
+    Log("crumb: " .. step)
+end
+
+-- Wrap work given to ExecuteInGameThread: an unhandled Lua error there aborts
+-- in native context and can crash the game, so every task is pcall-ed and the
+-- error is logged instead. quiet = true skips the breadcrumb (for periodic
+-- ticks, which call Crumb themselves once they have real work to do).
+local function Safe(name, fn, quiet)
+    return function(...)
+        if not quiet then Crumb(name) end
+        local ok, err = pcall(fn, ...)
+        if not ok then Log(name .. " error: " .. tostring(err)) end
+    end
 end
 
 local function Valid(o)
@@ -260,29 +294,29 @@ NotifyOnNewObject("/Script/ReadyOrNot.SWATCharacter", function(officer)
     trimPending = true
     -- Let SpawnPolice and StartMatch finish before modifying the squad.
     ExecuteWithDelay(1000, function()
-        ExecuteInGameThread(function()
+        ExecuteInGameThread(Safe("trim squad", function()
             trimPending = false
             if not gm:IsValid() then return end
             if keep < MAX_BOTS then trim(gm) end
-        end)
+        end))
     end)
     -- Native equipment may arrive after spawning: check at +6 seconds.
     ExecuteWithDelay(6000, function()
-        ExecuteInGameThread(function()
+        ExecuteInGameThread(Safe("fallback loadout", function()
             if not gm:IsValid() then return end
             ApplyFallbackLoadouts(gm)
             -- fallback loadout is asynchronous: final diagnostics run later
             ExecuteWithDelay(8000, function()
-                ExecuteInGameThread(function()
+                ExecuteInGameThread(Safe("shield deploy", function()
                     if gm:IsValid() then
                         LogSquadLoadouts(gm)
                         -- Run after the fallback loadout finished: the shield may
                         -- be added by it, so checking earlier could miss it.
                         DeploySquadShields(gm)
                     end
-                end)
+                end))
             end)
-        end)
+        end))
     end)
 end)
 
@@ -369,11 +403,8 @@ end
 
 LoopAsync(1000, function()
     if not botMission then return false end -- idle tick outside missions with bots
-    ExecuteInGameThread(function()
-        -- An unhandled error inside ExecuteInGameThread aborts in native context.
-        local ok, err = pcall(WatchMission)
-        if not ok then Log("mission watch error: " .. tostring(err)) end
-    end)
+    -- Periodic tick: no breadcrumb (it would alternate with other crumbs).
+    ExecuteInGameThread(Safe("mission watch", WatchMission, true))
     return false
 end)
 
@@ -688,14 +719,16 @@ end
 local commandQueue = {}
 LoopAsync(150, function()
     if #commandQueue == 0 then return false end
-    ExecuteInGameThread(function()
+    ExecuteInGameThread(Safe("client command", function()
         local batch = commandQueue
         commandQueue = {}
         for i = 1, #batch do
+            -- breadcrumb per command: the verb and arguments identify the order
+            Crumb("client command " .. string.sub(tostring(batch[i].text), 1, 60))
             local ok, err = pcall(ExecuteClientCommand, batch[i])
             if not ok then Log("command error: " .. tostring(err)) end
         end
-    end)
+    end, true))
     return false
 end)
 
@@ -847,9 +880,14 @@ end
 local menuQueue = {}
 LoopAsync(100, function()
     if #menuQueue == 0 then return false end
-    ExecuteInGameThread(function()
+    ExecuteInGameThread(Safe("menu command", function()
         local batch = menuQueue
         menuQueue = {}
+        -- The hook enqueues every command (it cannot tell the host from a guest
+        -- without touching game objects inside native code): the host uses the
+        -- native menu directly, so its orders are dropped here, on a clean stack.
+        if IsHost() then return end
+        Crumb("menu command") -- guests only: on the host this would just be noise
         for i = 1, #batch do
             local ctype = batch[i]
             if DIAGNOSTICS then
@@ -910,7 +948,7 @@ LoopAsync(100, function()
                 end
             end
         end
-    end)
+    end, true))
     return false
 end)
 
@@ -922,18 +960,17 @@ local diagCmdQueue = {}
 
 RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnCommandIssued", "command-menu",
     function(self, Index, Command, bFromDefault)
+        -- Inside native code: copy the one scalar needed and enqueue. Host/guest
+        -- is decided later by the queue consumer (no game-object access here).
+        local ct = nil
+        pcall(function() ct = tostring(Command:get().CommandType) end)
         if DIAGNOSTICS and #diagCmdQueue < 100 then
-            local ct, fd = "?", "?"
-            pcall(function() ct = tostring(Command:get().CommandType) end)
+            local fd = "?"
             pcall(function() fd = tostring(Unwrap(bFromDefault)) end)
-            diagCmdQueue[#diagCmdQueue + 1] = ct .. "/" .. fd
+            diagCmdQueue[#diagCmdQueue + 1] = tostring(ct or "?") .. "/" .. fd
         end
-        if IsHost() then -- the host uses the native menu directly
-            return
-        end
-        local ctype = nil
-        pcall(function() ctype = tonumber(tostring(Command:get().CommandType)) end)
-        if ctype then menuQueue[#menuQueue + 1] = ctype end
+        local ctype = tonumber(ct)
+        if ctype and #menuQueue < 50 then menuQueue[#menuQueue + 1] = ctype end
     end)
 
 -- =====================================================================
@@ -1001,9 +1038,40 @@ end
 
 -- The live profile has readable class fields (old copies from previous
 -- sessions retain readable names but contain dead pointers).
+-- Seen in the 2026-12-10 host log: every mission ended with "no readable
+-- MetaGameProfile" and bots without any gear. ProfileProbe logs what the scan
+-- actually found (once per miss) so the next log shows WHY no profile qualifies.
+-- The miss is also remembered for 2 s: the four officers of one batch would
+-- otherwise each repeat the full FindAllOf scan (~60 ms) and the same probe.
+local fbMissAt = -10
+local function ProfileProbe(all)
+    local n = all and #all or 0
+    Log("fallback loadout probe: MetaGameProfile objects=" .. n)
+    for i = 1, math.min(n, 5) do
+        local p = all[i]
+        local valid = Valid(p)
+        local count, first, readable = "?", "?", "?"
+        if valid then
+            pcall(function()
+                local arr = p.Loadouts
+                count = #arr
+                first = arr[1].Name:ToString()
+                readable = tostring(ClassOfProp(arr[1].Primary) ~= nil)
+            end)
+        end
+        Log(string.format("fallback loadout probe: profile %d valid=%s %s loadouts=%s first=%s primaryReadable=%s",
+            i, tostring(valid), NameOf(p), tostring(count), tostring(first), readable))
+    end
+end
+
 local function FindLiveProfile()
+    if os.clock() - fbMissAt < 2 then return nil end
     local all = FindAllOf("MetaGameProfile")
-    if not all then return nil end
+    if not all then
+        fbMissAt = os.clock()
+        ProfileProbe(nil)
+        return nil
+    end
     for i = 1, #all do
         local p = all[i]
         if Valid(p) then
@@ -1017,6 +1085,8 @@ local function FindLiveProfile()
             if readable then return p end
         end
     end
+    fbMissAt = os.clock()
+    ProfileProbe(all)
     return nil
 end
 
@@ -1214,7 +1284,7 @@ RegisterHookWithRetry(UNITSELECT .. ":BuildPlayerUnitList", "dropdown-BuildPlaye
 --   CLIENT: detonation FX at fuse expiry, advance the throw montage,
 --           restore the pose at +2.2 seconds, hide used grenades.
 -- =====================================================================
-do
+if GRENADE_REPLICATION then
     local THROW_JUMP_POS = 6.6
     local THROW_RATE     = 1.3
     local THROW_MONTAGE_PATH = "/Game/ReadyOrNot/Animations/TP/swt_base/ai_actions/cleanup/montage/tp_swt_rif_swat_door_grenade_throw_faster_Montage.tp_swt_rif_swat_door_grenade_throw_faster_Montage"
@@ -1296,7 +1366,7 @@ do
 
     LoopAsync(100, function()
         if #tracked == 0 then return false end
-        ExecuteInGameThread(function()
+        ExecuteInGameThread(Safe("grenade tick", function()
             if not IsMultiplayerSession() then tracked = {} return end
             local host = IsHost()
             for idx = #tracked, 1, -1 do
@@ -1378,7 +1448,7 @@ do
                             local locRef = { X = loc.X, Y = loc.Y, Z = loc.Z }
                             for b = 1, 8 do
                                 ExecuteWithDelay(math.floor(b * 225), function()
-                                    ExecuteInGameThread(function() FireDetonationFX(name, locRef) end)
+                                    ExecuteInGameThread(Safe("grenade fx", function() FireDetonationFX(name, locRef) end))
                                 end)
                             end
                         end
@@ -1407,7 +1477,7 @@ do
                     end
                 end
             end
-        end)
+        end))
         return false
     end)
 end
@@ -1443,6 +1513,8 @@ do
     -- writes (UMG text writes have crashed SwatAICoop).
     local hudTintCache = nil
     local function ApplyElementTint(w)
+        if not GUEST_ELEMENT_TINT then return end
+        Crumb("guest tint apply")
         local v = guestElement or 5
         pcall(function() w.bOverrideActiveTeamType = true end)
         pcall(function() w.OverrideActiveTeamType = v end)
@@ -1496,17 +1568,32 @@ do
     -- the transition) and, being a per-frame delta, would miss most scroll events.
 
     -- Keep the tint after the menu widget repaints or is recreated on a new map.
-    LoopAsync(1000, function()
-        if not guestElement then return false end
-        ExecuteInGameThread(function()
-            pcall(function()
-                if not GuestActive() then return end
-                local w = GetCommandWidget()
-                if w then ApplyElementTint(w) end
-            end)
-        end)
-        return false
+    -- A new PlayerController means a map change: the HUD widget held for the
+    -- tint belongs to the previous world, so drop it and re-check at once.
+    local tintIdle = 0 -- ticks to skip (plain counter: no game access off the game thread)
+    NotifyOnNewObject("/Script/ReadyOrNot.ReadyOrNotPlayerController", function()
+        hudTintCache = nil
+        tintIdle = 0
     end)
+
+    if GUEST_ELEMENT_TINT then
+        LoopAsync(1000, function()
+            if not guestElement then return false end
+            -- Back off when there is nothing to tint: on the host and in single player
+            -- this loop would otherwise run every second for the whole session, and a
+            -- missing widget costs a full object scan (FindFirstOf) on every miss.
+            if tintIdle > 0 then
+                tintIdle = tintIdle - 1
+                return false
+            end
+            ExecuteInGameThread(Safe("guest tint", function()
+                if not GuestActive() then tintIdle = 4 return end
+                local w = GetCommandWidget()
+                if w then ApplyElementTint(w) else tintIdle = 2 end
+            end, true))
+            return false
+        end)
+    end
 end
 
 -- =====================================================================
@@ -1664,13 +1751,16 @@ do
     -- reaches the widget on a guest. The hook only reads the key and enqueues.
     local hudCache, hudDumped, lastHudMap = nil, "", nil
     local keyQueue = {}
-    RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnInputKey", "diag-inputkey",
-        function(self, MyGeometry, InKeyEvent)
-            if not DIAGNOSTICS then return end
-            local name = nil
-            pcall(function() name = InKeyEvent:get().Key.KeyName:ToString() end)
-            if name and #keyQueue < 100 then keyQueue[#keyQueue + 1] = name end
-        end)
+    -- Registered only when diagnostics are on: otherwise a Lua callback would
+    -- run inside native code on every key event of the command widget for nothing.
+    if DIAGNOSTICS then
+        RegisterHookWithRetry("/Script/ReadyOrNot.SwatCommandWidget:OnInputKey", "diag-inputkey",
+            function(self, MyGeometry, InKeyEvent)
+                local name = nil
+                pcall(function() name = InKeyEvent:get().Key.KeyName:ToString() end)
+                if name and #keyQueue < 100 then keyQueue[#keyQueue + 1] = name end
+            end)
+    end
 
     LoopAsync(1000, function()
         if not DIAGNOSTICS then return true end

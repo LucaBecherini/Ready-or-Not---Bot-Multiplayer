@@ -95,8 +95,18 @@ changes, `ActiveCommandPage` contents, and calls to element/page-related
 widget functions. Findings so far (guest log, 2026-12-01): the guest's command
 widget exists but no key (wheel, Z) ever reaches `OnInputKey`; it keeps
 `bOverrideActiveTeamType = true` with element 5. Polling the wheel axis from
-Lua crashed the game on a map change and is not used. Compare the host log with the guest log. Set it to `false`
-before a public release.
+Lua crashed the game on a map change and is not used. Compare the host log with the guest log. It polls game
+objects every second and the two game crashes of 2026-12-09/10 (access violations
+inside UE4SS) happened while it ran: keep it `false` and enable it only for a short
+investigation. `make ci-check` fails when it is `true`.
+
+### Crash triage
+
+`UE4SS.log` carries `crumb: <step>` lines (`BREADCRUMBS`): the last one is the last
+game-thread task entered before a crash. The crash folder is
+`%LOCALAPPDATA%\ReadyOrNot\Saved\Crashes\<id>` (`CrashContext.runtime-xml`). If the game
+crashes again, turn off one feature at a time (`GRENADE_REPLICATION`, `GUEST_ELEMENT_TINT`,
+`FALLBACK_LOADOUT`, `AUTO_DEPLOY_SHIELD`) to isolate it.
 
 After a game update, repeat the entire table
 ([RISK-002](../governance/RISK-002.md)).

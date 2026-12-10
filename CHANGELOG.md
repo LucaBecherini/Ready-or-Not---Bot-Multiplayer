@@ -20,6 +20,7 @@ Version `1.0.0` is prepared for the first release; publication is pending.
 
 ### Changed
 
+- Diagnostics are off by default and the mod does less background work, to reduce game crashes seen in multiplayer; `UE4SS.log` now has `crumb:` lines showing the last task run, and options `GRENADE_REPLICATION` and `GUEST_ELEMENT_TINT` can turn features off.
 - Package sources now use `RoN-Bot-Multiplayer-package/RoN-Bot-Multiplayer`; remove the old `RoNBotMultiplayer` mod folder when upgrading to avoid loading two copies.
 - Pushes to `main` automatically increment the stable tag's patch version and publish `RoN-Bot-Multiplayer-X.Y.Z` packages; existing commit tags are reused, and when a commit has several stable tags the highest version is released.
 

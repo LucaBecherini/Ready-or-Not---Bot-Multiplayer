@@ -13,7 +13,7 @@ MAIN_LUA := $(PKG_DIR)/RoN-Bot-Multiplayer/Scripts/main.lua
 LUAC     ?= luac5.4
 
 # No target produces a file with its own name.
-.PHONY: lua-syntax package-check ci-check whitespace diagnostics-warning check help
+.PHONY: lua-syntax package-check diagnostics-check ci-check whitespace check help
 
 lua-syntax: ## Lua 5.4 syntax of main.lua (requires luac5.4, e.g. `apt install lua5.4`)
 	@command -v $(LUAC) >/dev/null 2>&1 || { echo "error: $(LUAC) not found; install Lua 5.4 or set LUAC=<path>" >&2; exit 1; }
@@ -23,18 +23,20 @@ lua-syntax: ## Lua 5.4 syntax of main.lua (requires luac5.4, e.g. `apt install l
 package-check: ## Package files present and 0.0.0-dev version placeholders intact
 	@sh scripts/check-package.sh "$(PKG_DIR)"
 
-ci-check: lua-syntax package-check ## CI gate (ci.yml): Lua syntax + package files and placeholders
+# DIAGNOSTICS polls game objects every second; two crashes (2026-12-09/10) happened while it
+# ran. It is a short-lived investigation switch and MUST NOT be committed as true.
+diagnostics-check: ## DIAGNOSTICS must be false in main.lua (fails otherwise)
+	@if grep -q '^local DIAGNOSTICS = true' "$(MAIN_LUA)"; then \
+		echo "error: DIAGNOSTICS = true in main.lua; set it to false before committing" >&2; exit 1; \
+	fi
+	@echo "diagnostics: off"
+
+ci-check: lua-syntax package-check diagnostics-check ## CI gate (ci.yml): Lua syntax, package files and placeholders, DIAGNOSTICS off
 
 whitespace: ## No whitespace errors in tracked changes (git diff --check)
 	@git diff --check HEAD && echo "whitespace: ok"
 
-# Not a gate: DIAGNOSTICS stays on during development and must be off in a release.
-diagnostics-warning:
-	@if grep -q '^local DIAGNOSTICS = true' "$(MAIN_LUA)"; then \
-		echo "warning: DIAGNOSTICS = true in main.lua; set it to false before a public release"; \
-	fi
-
-check: ci-check whitespace diagnostics-warning ## Full local gate (Definition of Done): ci-check + whitespace + diagnostics reminder
+check: ci-check whitespace ## Full local gate (Definition of Done): ci-check + whitespace
 
 help: ## Show this help
 	@printf "Available commands:\n"

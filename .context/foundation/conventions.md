@@ -57,9 +57,9 @@ and the user guide's verification step): CI replaces it in the ZIP.
 
 The [Makefile](../../Makefile) is the single entry point, shared by CI and local runs:
 `make ci-check` (Lua syntax with `luac5.4 -p`, required package files and version
-placeholders via [check-package.sh](../../scripts/check-package.sh)) is what
-[ci.yml](../../.github/workflows/ci.yml) runs; `make check` adds a whitespace check
-and a reminder when `DIAGNOSTICS = true`. Recipes are POSIX sh: on Windows use Git Bash.
+placeholders via [check-package.sh](../../scripts/check-package.sh), and a failure when
+`DIAGNOSTICS = true`) is what [ci.yml](../../.github/workflows/ci.yml) runs; `make check`
+adds a whitespace check. Recipes are POSIX sh: on Windows use Git Bash.
 No documentation lint scripts or tests exist: the repository has no established
 runtime for them (Lua runs in UE4SS; no installed Lua interpreter or
 `package.json`). The `staleness`, `links`, `headers`, `adr-fields`,
